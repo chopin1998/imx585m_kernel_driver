@@ -57,6 +57,6 @@ uv run rawcam -H rpi5tim.local snap -o fluorescence.tiff
 2. `imx585_enable_streams()` 依次恢复电源、写工作模式、回放缓存控件和开流。`imx585m-tables.h` 集中存放模拟调谐表。寄存器的位宽、端序由 CCI 描述。
 3. `include/imx585m-controls.h` 定义扩展控制 ID。读出模式影响总线格式，必须停流、设置模式、重新协商 CSI 接收端和视频节点后再开流。Viewer 的服务端负责整个过程。
 4. Rockchip 移植应先适配板级电源、XCLK、复位、CSI endpoint 和接收格式，再验证打包方式与行步长。老 BSP 缺少 CCI 或新 pad/streams API 时需要兼容移植。请勿照搬 Pi 的 GPIO48/PWM 设置。
-5. 通过 `tools/pi5-modes.py --media /dev/mediaN` 在空闲 Pi 图上直接验证图案和场景。测试最后恢复全幅 SDR12 和实拍，其他用户参数应由上层保存恢复。
+5. 通过 `python3 tools/pi5-modes.py --media /dev/mediaN` 在空闲 Pi 图上直接验证图案和场景。测试最后恢复全幅 SDR12 和实拍，其他用户参数应由上层保存恢复。
 
 更多细节见 [实现来源](docs/sources.md) 和 [实板结果](docs/validation.md)。尚未实现 DOL 多曝光输出、独立 RAW14、8-lane、分拆双链路及嵌入式数据流。它们需要相应的寄存器配方、接收端与验证条件。

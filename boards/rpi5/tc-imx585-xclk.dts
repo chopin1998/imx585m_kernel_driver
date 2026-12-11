@@ -1,0 +1,14 @@
+/dts-v1/;
+/plugin/;
+/ {
+    compatible = "brcm,bcm2835";
+    fragment@0 {
+        target = <&rp1_pwm1>;
+        __overlay__ {
+            status = "okay";
+            assigned-clock-rates = <48000000>;
+            /* Do not switch the fan pin GPIO45 to PWM1. The helper selects GPIO48. */
+            pinctrl-0 = <>;
+        };
+    };
+};

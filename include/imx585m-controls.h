@@ -23,6 +23,9 @@
 
 #define IMX585M_CID_CLAMP		(IMX585M_CID_BASE + 0x1d)
 
+/* A write-only button. Stop the receiver before asking for reinitialization. */
+#define IMX585M_CID_REINITIALIZE	(IMX585M_CID_BASE + 0x1e)
+
 enum imx585m_mode_id {
 	IMX585M_SDR12,
 	IMX585M_SDR10,

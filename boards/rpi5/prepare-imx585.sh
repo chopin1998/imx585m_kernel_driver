@@ -63,7 +63,14 @@ done
 [[ -n $p ]] || { echo "CAM1 PWM controller not found" >&2; exit 1; }
 echo 0 > "$p/export"
 channel=1
-echo 42 > "$p/pwm0/period"
+period_ns=42
+if [[ $(uname -r) == 6.18.65+rpt-rpi-2712 ]]; then
+    # This downstream PWM driver writes round(period / 21ns) to RANGE.
+    # Hardware counts 0..RANGE inclusive. RANGE=1, DUTY=1 at 48 MHz
+    # produces 24 MHz; RANGE=2 would feed the sensor 16 MHz.
+    period_ns=25
+fi
+echo "$period_ns" > "$p/pwm0/period"
 echo 21 > "$p/pwm0/duty_cycle"
 echo 1 > "$p/pwm0/enable"
 pinctrl set 48 a0

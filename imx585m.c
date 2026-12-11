@@ -268,7 +268,6 @@ struct imx585 {
 	struct v4l2_ctrl *mode;
 	struct v4l2_ctrl *ext[8]; /* same order as imx585_hdr_controls */
 	unsigned int sync;
-	bool identified;
 
 	/* Track VMAX for exposure updates */
 	u32 vmax;
@@ -420,6 +419,8 @@ static int imx585_apply_mode(struct imx585 *sensor,
 	return imx585_frame_limits(sensor, state);
 }
 
+static int imx585_reinitialize(struct imx585 *sensor);
+
 static int imx585_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct imx585 *sensor = container_of(ctrl->handler, struct imx585, ctrl_handler);
@@ -430,6 +431,9 @@ static int imx585_set_ctrl(struct v4l2_ctrl *ctrl)
 
 	state = v4l2_subdev_get_locked_active_state(&sensor->sd);
 	format = v4l2_subdev_state_get_format(state, IMX585_SOURCE_PAD);
+
+	if (ctrl->id == IMX585M_CID_REINITIALIZE)
+		return imx585_reinitialize(sensor);
 
 	if (ctrl->id == IMX585M_CID_MODE)
 		return imx585_apply_mode(sensor, state, ctrl->val);
@@ -739,10 +743,6 @@ static int imx585_write_common(struct imx585 *sensor)
 {
 	int ret = 0;
 
-	if (!sensor->identified)
-		/* Powered on during probe to do detection. Variant unknown. */
-		return 0;
-
 	cci_multi_reg_write(sensor->cci, imx585_common_regs,
 			    ARRAY_SIZE(imx585_common_regs), &ret);
 
@@ -811,6 +811,10 @@ static int imx585_enable_streams(struct v4l2_subdev *sd,
 	if (ret < 0)
 		return ret;
 
+	ret = imx585_write_common(sensor);
+	if (ret)
+		goto err_rpm_put;
+
 	crop = v4l2_subdev_state_get_crop(state, pad);
 	ret = imx585_program_window(sensor, crop);
 	if (ret) {
@@ -867,7 +871,16 @@ static int imx585_disable_streams(struct v4l2_subdev *sd,
 	__v4l2_ctrl_grab(sensor->link_freq, false);
 	__v4l2_ctrl_grab(sensor->mode, false);
 
-	pm_runtime_put(&client->dev);
+	if (ret) {
+		/* A disconnected sensor cannot acknowledge standby. If it was
+		 * suspended, release the framework stream state for a later retry.
+		 */
+		pm_runtime_put_sync_suspend(&client->dev);
+		if (pm_runtime_status_suspended(&client->dev))
+			return 0;
+	} else {
+		pm_runtime_put(&client->dev);
+	}
 
 	return ret;
 }
@@ -902,17 +915,10 @@ static int imx585_power_on(struct device *dev)
 
 	fsleep(20); /* T4 > 20us */
 
-	ret = imx585_write_common(sensor);
-	if (ret) {
-		dev_err(&client->dev, "%s failed to write registers\n",
-			__func__);
-		goto clk_off;
-	}
-
+	/* Keep I2C errors out of runtime resume. A missing ACK must not
+	 * latch a PM error and prevent a later user-requested recovery.
+	 */
 	return 0;
-
-clk_off:
-	clk_disable_unprepare(sensor->xclk);
 
 reg_off:
 	gpiod_set_value_cansleep(sensor->reset_gpio, 1);
@@ -946,15 +952,51 @@ static int imx585_identify_model(struct imx585 *sensor)
 	fsleep(IMX585_MODULE_ID_DELAY);
 	cci_read(sensor->cci, IMX585_REG_CHIP_ID, &id, &ret);
 	cci_read(sensor->cci, IMX585_REG_MONOCHROME, &mono, &ret);
+	cci_write(sensor->cci, IMX585_REG_MODE_SELECT, IMX585_MODE_STANDBY, &ret);
 	if (ret)
 		return ret;
 	if ((id & GENMASK(9, 0)) != IMX585_CHIP_ID ||
 	    !(mono & IMX585_TYPE))
 		return dev_err_probe(dev, -ENODEV, "expected a monochrome IMX585\n");
 
-	sensor->identified = true;
 	return 0;
 }
+
+/* Power transitions are owned by runtime PM. Keep the cached pad layout
+ * and controls so stream-on can replay them after a camera-link fault.
+ */
+static int imx585_reinitialize(struct imx585 *sensor)
+{
+	struct device *dev = sensor->sd.dev;
+	int ret;
+
+	if (v4l2_subdev_is_streaming(&sensor->sd))
+		return -EBUSY;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		return ret;
+
+	if (sensor->reset_gpio) {
+		gpiod_set_value_cansleep(sensor->reset_gpio, 1);
+		usleep_range(1000, 1500);
+		gpiod_set_value_cansleep(sensor->reset_gpio, 0);
+		usleep_range(1000, 1500);
+	}
+
+	ret = imx585_identify_model(sensor);
+	pm_runtime_put_sync(dev);
+
+	return ret;
+}
+
+static const struct v4l2_ctrl_config imx585_reset_ctrl = {
+	.ops = &imx585_ctrl_ops,
+	.id = IMX585M_CID_REINITIALIZE,
+	.name = "Reinitialize Sensor",
+	.type = V4L2_CTRL_TYPE_BUTTON,
+	.flags = V4L2_CTRL_FLAG_WRITE_ONLY | V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
+};
 
 static const struct v4l2_subdev_video_ops imx585_video_ops = {
 	.s_stream = v4l2_subdev_s_stream_helper,
@@ -1055,6 +1097,7 @@ static int imx585_init_controls(struct imx585 *sensor)
 	imx585_new_ctrl(sensor, IMX585M_CID_CLAMP, "Digital Clamp Mode", 0, 2, 0);
 	imx585_new_ctrl(sensor, IMX585M_CID_PATTERN_WIDTH, "Test Pattern Width Code", 0, 3, 1);
 	sensor->mode = v4l2_ctrl_new_custom(ctrl_hdlr, &imx585_mode_ctrl, NULL);
+	v4l2_ctrl_new_custom(ctrl_hdlr, &imx585_reset_ctrl, NULL);
 	for (unsigned int i = 0; i < ARRAY_SIZE(imx585_hdr_controls); i++) {
 		const struct imx585_reg_ctrl *c = &imx585_hdr_controls[i];
 

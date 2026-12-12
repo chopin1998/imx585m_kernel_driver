@@ -29,6 +29,7 @@
 
 /* Standby or streaming mode */
 #define IMX585_REG_MODE_SELECT          CCI_REG8(0x3000)
+#define IMX585_REG_REGHOLD              CCI_REG8(0x3001)
 #define IMX585_MODE_STANDBY             0x01
 #define IMX585_MODE_STREAMING           0x00
 #define IMX585_STREAM_DELAY_US          25000
@@ -496,10 +497,19 @@ static int imx585_set_ctrl(struct v4l2_ctrl *ctrl)
 		goto update_limits;
 
 	switch (ctrl->id) {
-	case V4L2_CID_VBLANK:
-		cci_write(sensor->cci, IMX585_REG_VMAX, sensor->vmax,
-			  &ret);
-		fallthrough; /* SHR = VMAX - exposure, so update it */
+	case V4L2_CID_VBLANK: {
+		u32 shr = sensor->vmax - sensor->exposure->val;
+		int hold_ret = 0;
+
+		/* Latch VMAX and SHR together at the next frame boundary (SRM p.28). */
+		cci_write(sensor->cci, IMX585_REG_REGHOLD, 0x01, &ret);
+		cci_write(sensor->cci, IMX585_REG_VMAX, sensor->vmax, &ret);
+		cci_write(sensor->cci, IMX585_REG_SHR, shr, &ret);
+		cci_write(sensor->cci, IMX585_REG_REGHOLD, 0x00, &hold_ret);
+		if (!ret)
+			ret = hold_ret;
+		break;
+	}
 	case V4L2_CID_EXPOSURE: {
 		u32 shr = sensor->vmax - sensor->exposure->val;
 
@@ -1094,7 +1104,12 @@ static int imx585_init_controls(struct imx585 *sensor)
 					   V4L2_CID_ANALOGUE_GAIN, 0, 240, 1, 0);
 	sensor->hcg = imx585_new_ctrl(sensor, IMX585M_CID_HCG, "High Conversion Gain", 0, 1, 0);
 	imx585_new_ctrl(sensor, IMX585M_CID_BLACK_LEVEL, "Black Level Code", 0, 1023, 50);
-	imx585_new_ctrl(sensor, IMX585M_CID_CLAMP, "Digital Clamp Mode", 0, 2, 0);
+	/*
+	 * Default digital OB clamp to Off (1). With unisolated 3.3 V AVDD rails,
+	 * per-frame OB feedback latches instantaneous rail ripple during top OB
+	 * rows and turns it into multi-thousand-DN full-frame strobing at high gain.
+	 */
+	imx585_new_ctrl(sensor, IMX585M_CID_CLAMP, "Digital Clamp Mode", 0, 2, 1);
 	imx585_new_ctrl(sensor, IMX585M_CID_PATTERN_WIDTH, "Test Pattern Width Code", 0, 3, 1);
 	sensor->mode = v4l2_ctrl_new_custom(ctrl_hdlr, &imx585_mode_ctrl, NULL);
 	v4l2_ctrl_new_custom(ctrl_hdlr, &imx585_reset_ctrl, NULL);

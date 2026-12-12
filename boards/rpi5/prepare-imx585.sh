@@ -23,13 +23,27 @@ if camera_ready; then
 fi
 (( EUID == 0 )) || { echo "Run with sudo to configure the CAM1 clock and sensor." >&2; exit 1; }
 modprobe imx585m
-# Refuse to reconfigure PWM1 if the fan or another device already owns it.
-pwm_node=/proc/device-tree/axi/pcie@1000120000/rp1/pwm@9c000
+# Refuse to reconfigure PWM1 or PLL_VIDEO if another RP1 peripheral already owns them.
+rp1_base=/proc/device-tree/axi/pcie@1000120000/rp1
+pwm_node=$rp1_base/pwm@9c000
 own_clock=0
 if dtoverlay -l | grep -Eq '^[[:space:]]*[[:digit:]]+: tc-imx585-xclk([[:space:]]|$)'; then own_clock=1; fi
+if (( own_clock )) && [[ -L /sys/bus/i2c/devices/11-001a/driver ]] &&
+   [[ $(basename "$(readlink -f /sys/bus/i2c/devices/11-001a/driver)") == rawcam-imx585 ]]; then
+    echo "Replacing fallback rawcam-imx585 binding on 11-001a with imx585m..." >&2
+    dtoverlay -r starvis2 || {
+        echo "Failed to unload starvis2 overlay (stop rawcamd/capture first, or reboot)." >&2
+        exit 1
+    }
+    for ((i=0;i<20;i++)); do
+        [[ ! -d /sys/bus/i2c/devices/11-001a ]] && break
+        sleep .1
+    done
+fi
+dt_disabled() { [[ ! -f $1/status || $(tr -d '\0' < "$1/status") == disabled ]]; }
 if [[ -d /sys/bus/i2c/devices/11-001a ]] ||
-   [[ $own_clock == 0 && $(tr -d '\0' < "$pwm_node/status") != disabled ]]; then
-    echo "CAM1 sensor address or RP1 PWM1 already configured. Check existing overlays and fan ownership." >&2
+   { (( ! own_clock )) && { ! dt_disabled "$pwm_node" || ! dt_disabled "$rp1_base/vec@144000" || ! dt_disabled "$rp1_base/dpi@148000"; }; }; then
+    echo "CAM1 sensor address, RP1 PWM1, or RP1 VEC/DPI PLL_VIDEO already configured. Check existing overlays and fan ownership." >&2
     exit 1
 fi
 tmp=$(mktemp -d)
@@ -61,7 +75,7 @@ for ((i=0;i<30;i++)); do
     sleep .1
 done
 [[ -n $p ]] || { echo "CAM1 PWM controller not found" >&2; exit 1; }
-echo 0 > "$p/export"
+[[ -d "$p/pwm0" ]] || echo 0 > "$p/export"
 channel=1
 period_ns=42
 if [[ $(uname -r) == 6.18.65+rpt-rpi-2712 ]]; then
@@ -69,6 +83,9 @@ if [[ $(uname -r) == 6.18.65+rpt-rpi-2712 ]]; then
     # Hardware counts 0..RANGE inclusive. RANGE=1, DUTY=1 at 48 MHz
     # produces 24 MHz; RANGE=2 would feed the sensor 16 MHz.
     period_ns=25
+fi
+if [[ -f "$p/pwm0/duty_cycle" ]] && (( $(< "$p/pwm0/duty_cycle") > period_ns )); then
+    echo 0 > "$p/pwm0/duty_cycle"
 fi
 echo "$period_ns" > "$p/pwm0/period"
 echo 21 > "$p/pwm0/duty_cycle"

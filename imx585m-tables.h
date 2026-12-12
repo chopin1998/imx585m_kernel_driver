@@ -245,6 +245,7 @@ static const struct cci_reg_sequence imx585_sdr_regs[] = {
 	{ CCI_REG8(0x3024), 0x00 },
 	{ CCI_REG8(0x3069), 0x00 },
 	{ CCI_REG8(0x3074), 0x64 },
+	{ CCI_REG8(0x3081), 0x00 },
 	{ CCI_REG8(0x3930), 0x0c },
 	{ CCI_REG8(0x3931), 0x01 },
 	{ CCI_REG8(0x3a4c), 0x39 },
